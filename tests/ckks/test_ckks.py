@@ -14,9 +14,10 @@ from ren.bigfloat import BigFloat
 from ren.dtype import dtypes
 from ren.poly import Poly
 from ren.ring import Domain, RingSpec
-from ren.ckks import Ciphertext, CKKSKeySet, Plaintext, decode, decrypt, encode, encrypt, CKKSParams, keygen
+from ren.ckks import Ciphertext, CKKSKeySet, Plaintext, decode, decode_acb, decrypt, encode, encrypt, CKKSParams, keygen
 from ren.ckks import encoding
 from ren.ckks._rlwe import RLWECiphertext
+from ren.ckks.ckks import _tensor_product
 from ren.ckks.metadata import Bound, CKKSNoiseInfo
 from ren.ckks.params import CKKSLevel
 from ren.ckks.encoding import flint_precision, _slots_to_coeffs_np
@@ -197,6 +198,32 @@ def test_decode_precision_preserves_cancellation(integer_boundary_params):
     assert abs(result - expected) < 2**-120
 
 
+@pytest.mark.parametrize("prec", [None, 140])
+def test_decode_acb_retains_sub_binary64_detail(integer_boundary_params, prec):
+    with flint_precision(200):
+        value = acb(1 + arb(2) ** -63, -(1 + arb(2) ** -63))
+    # Deliberately leave the context at its default binary64 precision.
+    with integer_boundary_params.context():
+        plaintext = encode(value, msg_bound=2, prec=160)
+        decoded = decode_acb(plaintext, 2, prec=prec)
+        ordinary = decode(plaintext, 2, prec=prec)
+    assert len(decoded) == 2
+    assert ordinary == [1 - 1j] * 2
+    with flint_precision(200):
+        for slot in decoded:
+            assert isinstance(slot, acb)
+            assert slot.real > 1 and slot.imag < -1
+            assert abs(slot - value).abs_upper() < arb(2) ** -90
+
+
+@pytest.mark.parametrize("prec", [1, np.int64(53)])
+def test_decode_acb_always_returns_flint(integer_boundary_params, prec):
+    with integer_boundary_params.context():
+        values = decode_acb(encode(1, msg_bound=1), prec=prec)
+        assert len(values) == integer_boundary_params.slot_count
+        assert all(isinstance(value, acb) for value in values)
+
+
 def test_jit_encoding_uses_context_precision(integer_boundary_params):
     from ren import jit
 
@@ -263,6 +290,8 @@ def test_codec_rejects_nonpositive_precision(integer_boundary_params, prec):
             encode(1, msg_bound=1, prec=prec)
         with pytest.raises(InvalidParameterError):
             decode(plaintext, prec=prec)
+        with pytest.raises(InvalidParameterError):
+            decode_acb(plaintext, prec=prec)
 
 
 def test_tracking_arithmetic_follows_configured_precision(integer_boundary_params):
@@ -985,6 +1014,18 @@ def test_multiplication_at_different_levels(keys: CKKSKeySet, level: int):
         decoded = decode(decrypt(result))
         assert result.values == pytest.approx(expected, abs=1e-9)
         assert decoded == pytest.approx(expected, abs=2e-4)
+
+
+def test_tensor_product_phase_identity(integer_boundary_params):
+    ring = integer_boundary_params.ring_at(0)
+    a, b, c, d, s = [Poly(coeffs + [0] * (ring.n - len(coeffs)), ring) for coeffs in ([1, 2], [-3, 4, 5], [0, -1, 2], [4, 0, 6], [0, 1, -1])]
+    left = RLWECiphertext(a=a, b=b, noise_info=CKKSNoiseInfo.zero())
+    right = RLWECiphertext(a=c, b=d, noise_info=CKKSNoiseInfo.zero())
+    c0, c1, c2 = _tensor_product(left, right)
+    assert c0.equals(b * d)
+    assert c1.equals(b * c + a * d)
+    assert c2.equals(a * c)
+    assert (c0 + c1 * s + c2 * s * s).equals(left._decrypt(s) * right._decrypt(s))
 
 
 @pytest.mark.parametrize("a_level", range(1, params.highest_level + 1, 2))

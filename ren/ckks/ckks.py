@@ -341,6 +341,18 @@ def decode(pt: Plaintext, length: int | None = None, *, prec: int | None = None)
     return slots[:length].astype(np.complex128, copy=False).tolist()
 
 
+def decode_acb(pt: Plaintext, length: int | None = None, *, prec: int | None = None) -> list[acb]:
+    """Decode slots to FLINT complex balls without a binary64 conversion.
+
+    Defaults to the context's diagnostic slot precision. Explicit positive
+    precisions up to 53 bits are raised to 54 bits to select the FLINT path.
+    Use ``encoding.flint_precision`` for subsequent high-precision calculations
+    on the returned values.
+    """
+    prec = context()._slot_prec if prec is None else max(encoding._normalize_precision(prec), encoding.FLOAT_PRECISION_BITS + 1)
+    return encoding._decode(pt.m, scale=pt.scale, prec=prec)[:length].tolist()
+
+
 def encrypt(pt: Plaintext) -> Ciphertext:
     """Encrypt a plaintext using the active CKKS context.
 
@@ -395,6 +407,14 @@ def decrypt(ct: Ciphertext, *, secret: Poly | None = None, partials: Sequence[Pa
             raise RuntimeError("CKKSContext has no secret key configured")
 
     return Plaintext(m=ct._decrypt(secret), noise_info=ct.noise_info, _values=ct._values)
+
+
+def _tensor_product(left: RLWECiphertext, right: RLWECiphertext) -> tuple[Poly, Poly, Poly]:
+    """Coefficients of the product phase in ascending powers of the secret."""
+    c0 = left.b * right.b
+    c2 = left.a * right.a
+    c1 = left.b * right.a + left.a * right.b
+    return c0, c1, c2
 
 
 def _keyswitch(
@@ -718,9 +738,7 @@ class Ciphertext(SlotArithmetic[Plaintext | Scalar], RLWECiphertext):
             if rlk is None:
                 raise RuntimeError("no relinearization key available")
 
-            c0 = self.b * right.b
-            c2 = self.a * right.a
-            c1 = self.b * right.a + self.a * right.b  # naive: c1 = a0 * b1 + a1 * b0
+            c0, c1, c2 = _tensor_product(self, right)
 
             linear_ct_part = Ciphertext(a=c1, b=c0, noise_info=noise_info)
             linearized_deg_2_ct_part = Ciphertext._from_rlwe(_keyswitch(c2, rlk), msg_bound=0)
