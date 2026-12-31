@@ -49,26 +49,15 @@ class CBackend(Backend):
     @cache
     def runtime(self, body: Node) -> CProgram:
         sink, source, binary = body.src
-        library = self._windows_library(source.arg, binary.arg) if sys.platform == "win32" else self._library(source.arg, binary.arg)
-        func = getattr(library, sink.arg.name)
+        func = getattr(self._library(source.arg, binary.arg), sink.arg.name)
         func.argtypes = kernel_argtypes(body.arg.params)
         func.restype = ctypes.c_int if sink.dtype is dtypes.int32 else None
         return CProgram(func)
 
-    @staticmethod
-    @cache
-    def _library(src: str, binary: bytes) -> ctypes.CDLL:
-        if (path := renderer.compiler.library_path(src)) is not None and path.is_file():
-            return ctypes.CDLL(str(path))
-        with tempfile.NamedTemporaryFile(suffix=".so") as f:
-            f.write(binary)
-            f.flush()
-            return ctypes.CDLL(f.name)
-
     if sys.platform == "win32":
 
         @cache
-        def _windows_library(self, src: str, binary: bytes) -> ctypes.CDLL:
+        def _library(self, src: str, binary: bytes) -> ctypes.CDLL:
             from _ctypes import FreeLibrary
 
             if (path := renderer.compiler.library_path(src)) is not None and path.is_file():
@@ -90,3 +79,15 @@ class CBackend(Backend):
             self._dll_cleanup.callback(path.unlink, missing_ok=True)
             self._dll_cleanup.callback(FreeLibrary, library._handle)
             return library
+
+    else:
+
+        @staticmethod
+        @cache
+        def _library(src: str, binary: bytes) -> ctypes.CDLL:
+            if (path := renderer.compiler.library_path(src)) is not None and path.is_file():
+                return ctypes.CDLL(str(path))
+            with tempfile.NamedTemporaryFile(suffix=".so") as f:
+                f.write(binary)
+                f.flush()
+                return ctypes.CDLL(f.name)

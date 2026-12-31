@@ -87,7 +87,7 @@ from ren.device import Device
 
 backend = Device["c"]
 try:
-    backend._windows_library("", b"invalid DLL")
+    backend._library("", b"invalid DLL")
 except OSError:
     assert not list(Path.cwd().glob("*.dll"))
 else:
@@ -95,8 +95,8 @@ else:
 
 source = "REN_KERNEL int entry(void) { return 42; }"
 binary = CCompiler().compile(source, "entry")
-library = backend._windows_library(source, binary)
-assert library is backend._windows_library(source, binary)
+library = backend._library(source, binary)
+assert library is backend._library(source, binary)
 assert Path(library._name).is_file()
 assert library.entry() == 42
 """

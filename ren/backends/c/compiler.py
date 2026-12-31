@@ -1,3 +1,4 @@
+import ctypes
 from functools import cache
 import hashlib
 import os
@@ -19,6 +20,18 @@ def _windows_compiler_env() -> dict[str, str]:
     env = os.environ.copy()
     env.pop("CCACHE", None)
     return env
+
+
+def _validate_windows_probe(path: Path) -> None:
+    assert sys.platform == "win32"
+    from _ctypes import FreeLibrary
+
+    library = ctypes.CDLL(str(path))
+    try:
+        if not hasattr(library, "ren_probe"):
+            raise OSError("probe DLL does not export ren_probe")
+    finally:
+        FreeLibrary(library._handle)
 
 
 @cache
@@ -50,6 +63,7 @@ def _windows_compiler(cc: str, path: str) -> tuple[tuple[str, ...], str | None]:
                     env=_windows_compiler_env(),
                 )
                 if result.returncode == 0 and output.is_file():
+                    _validate_windows_probe(output)
                     return resolved, None
         except (OSError, subprocess.TimeoutExpired) as exc:
             failures.append(f"{executable}: {exc}")
