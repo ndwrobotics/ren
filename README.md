@@ -20,7 +20,7 @@ You'll need:
 
 - Git and [uv](https://docs.astral.sh/uv/)
 - For CUDA: Linux and CUDA Toolkit >=12.9.2
-- For C: GCC or Clang with `unsigned __int128` support. Set `CC` to change the compiler (default `cc`).
+- For C: GCC or Clang with `unsigned __int128` support. Set `CC` to choose a compiler. The default is `cc` on Linux. On Windows, Ren tries `clang` and then `gcc` on `PATH`. For Clang, extract the [LLVM-MinGW Windows ZIP](https://github.com/mstorsjo/llvm-mingw/releases) and add its `bin` directory to `PATH`.
 
 ```bash
 uvx --from 'git+https://github.com/fieldextension/ren.git@main' ren init my-project

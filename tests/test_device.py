@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from typing import assert_type
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ import pytest
 from ren.allocator import Allocator, HostAllocator
 from ren.backend import Backend
 from ren.backends.c.compiler import CCompiler
+from ren.backends.c import compiler as c_compiler
 from ren.backends.python import PythonBackend
 import ren.backends.cuda
 from ren.buffer import Buffer
@@ -56,6 +58,41 @@ def test_detection_without_cuda_bindings(cc, expected):
     )
     assert result.stdout.strip() == expected
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "cc, working, tried, args",
+    [
+        (
+            r'"C:\Program Files\LLVM\bin\clang.exe" -g',
+            {r"C:\Program Files\LLVM\bin\clang.exe", "clang"},
+            [r"C:\Program Files\LLVM\bin\clang.exe"],
+            ("-g",),
+        ),
+        ("", {"clang", "gcc"}, ["clang"], ()),
+        ("", {"gcc"}, ["clang", "gcc"], ()),
+        ("broken", {"clang", "gcc"}, ["broken"], ()),
+    ],
+)
+def test_windows_c_compiler_selection(monkeypatch, tmp_path, cc, working, tried, args):
+    def compile_probe(command, **kwargs):
+        if command[0] not in working:
+            return subprocess.CompletedProcess(command, 1, stderr=b"linker failed")
+        Path(command[-1]).touch()
+        return subprocess.CompletedProcess(command, 0, stderr=b"")
+
+    probe = Mock(side_effect=compile_probe)
+    monkeypatch.setattr(c_compiler.shutil, "which", lambda executable, *, path: executable)
+    monkeypatch.setattr(c_compiler.subprocess, "run", probe)
+
+    command, error = c_compiler._windows_compiler(cc, str(tmp_path))
+    assert [call.args[0][0] for call in probe.call_args_list] == tried
+    if tried[-1] in working:
+        assert command == (tried[-1], *args)
+        assert error is None
+    else:
+        assert not command
+        assert error is not None and "linker failed" in error
 
 
 def test_detection_propagates_missing_dependency(tmp_path):

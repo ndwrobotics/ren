@@ -1,15 +1,14 @@
 from fractions import Fraction
-import shlex
 import struct
 import subprocess
+import sys
 
 import pytest
 
 import ren
 from ren import tree
-from ren.backends.c.compiler import CCompiler
+from ren.backends.c.compiler import CCompiler, _windows_compiler_env
 from ren.ckks import decrypt, encode, encrypt, keygen
-from ren.context import getenv
 from ren.device import Device
 from ren.dtype import dtypes
 from ren.ir import Node
@@ -20,8 +19,31 @@ from tests.ckks.params import small_params
 from tests.utils import mixed_prime_ring
 
 
-CC = shlex.split(getenv("CC", "cc"))
-pytestmark = pytest.mark.skipif(not CCompiler().is_available(), reason="requires a C compiler")
+compiler = CCompiler()
+pytestmark = pytest.mark.skipif(not compiler.is_available(), reason="requires a C compiler")
+
+_CALLER_HEADERS = """
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+static void binary_stdio(void) {
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
+}
+"""
+
+
+def _compile_caller(tmp_path, *args):
+    caller = tmp_path / ("caller.exe" if sys.platform == "win32" else "caller")
+    env = _windows_compiler_env() if sys.platform == "win32" else None
+    subprocess.run([*compiler.command, "-std=c11", *args, "-o", caller], cwd=tmp_path, check=True, env=env)
+    return caller
 
 
 def _build(tmp_path, fn, *args, outputs=1, **kwargs):
@@ -32,10 +54,10 @@ def _build(tmp_path, fn, *args, outputs=1, **kwargs):
     sizes = ", ".join(f"ren_test_slot{i}_bytes" for i in range(count))
     (tmp_path / "caller.c").write_text(f"""
 #include "test.h"
-#include <stdio.h>
-#include <stdlib.h>
+{_CALLER_HEADERS}
 
 int main(void) {{
+  binary_stdio();
   size_t sizes[] = {{{sizes}}};
   void *slots[{count}], *scratch = malloc(ren_test_scratch_bytes);
   for (int i = 0; i < {count}; i++) slots[i] = malloc(sizes[i]);
@@ -46,10 +68,10 @@ int main(void) {{
   }}
 }}
 """)
-    subprocess.run([*CC, "-std=c11", "-O2", "-Werror=incompatible-pointer-types", "caller.c", "test.c", "-o", "caller"], cwd=tmp_path, check=True)
+    caller = _compile_caller(tmp_path, "-O2", "-Werror=incompatible-pointer-types", "caller.c", "test.c")
 
     def run(data):
-        return subprocess.run(["./caller"], cwd=tmp_path, input=data, stdout=subprocess.PIPE, check=True).stdout
+        return subprocess.run([caller], cwd=tmp_path, input=data, stdout=subprocess.PIPE, check=True).stdout
 
     return run
 
@@ -180,13 +202,14 @@ def test_link_exports(tmp_path):
     files.update(ren.export(mod_add_u32, x))
     for name, source in files.items():
         (tmp_path / name).write_text(source)
-    (tmp_path / "main.c").write_text("""
+    (tmp_path / "main.c").write_text(
+        _CALLER_HEADERS
+        + """
 #include "ops.h"
 #include "mod_add_u32.h"
-#include <stdio.h>
-#include <stdlib.h>
 
 int main(void) {
+  binary_stdio();
   void *seed = malloc(ren_ops_sample_square_slot0_bytes);
   if (!fread(seed, ren_ops_sample_square_slot0_bytes, 1, stdin)) return 1;
   void *x = malloc(ren_ops_sample_square_slot1_bytes), *y = malloc(ren_ops_square_slot1_bytes);
@@ -194,7 +217,8 @@ int main(void) {
   ren_ops_square((void *[]){x, y}, malloc(ren_ops_square_scratch_bytes));
   return !fwrite(y, ren_ops_square_slot1_bytes, 1, stdout);
 }
-""")
-    subprocess.run([*CC, "-std=c11", "-Werror=unused-function", "main.c", "ops.c", "mod_add_u32.c", "-o", "caller"], cwd=tmp_path, check=True)
-    result = subprocess.run(["./caller"], cwd=tmp_path, input=seed, stdout=subprocess.PIPE, check=True)
+"""
+    )
+    caller = _compile_caller(tmp_path, "-Werror=unused-function", "main.c", "ops.c", "mod_add_u32.c")
+    result = subprocess.run([caller], cwd=tmp_path, input=seed, stdout=subprocess.PIPE, check=True)
     assert result.stdout == square(x).tobytes()

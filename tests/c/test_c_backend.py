@@ -1,6 +1,8 @@
 from fractions import Fraction
 from math import prod
+import os
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -74,6 +76,35 @@ def test_compile_one_library_for_two_entry_points_without_disk_cache(tmp_path):
         compiler.compile(source, "second")
     assert cc.call_count == 1
     assert not cache_dir.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL lifetime")
+def test_windows_dll_cleanup_at_exit(tmp_path):
+    code = """
+from pathlib import Path
+from ren.backends.c.compiler import CCompiler
+from ren.device import Device
+
+backend = Device["c"]
+try:
+    backend._windows_library("", b"invalid DLL")
+except OSError:
+    assert not list(Path.cwd().glob("*.dll"))
+else:
+    raise AssertionError("invalid DLL loaded")
+
+source = "REN_KERNEL int entry(void) { return 42; }"
+binary = CCompiler().compile(source, "entry")
+library = backend._windows_library(source, binary)
+assert library is backend._windows_library(source, binary)
+assert Path(library._name).is_file()
+assert library.entry() == 42
+"""
+    env = os.environ | {"TEMP": str(tmp_path), "TMP": str(tmp_path), "CCACHE": "0", "DEV": "c"}
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert not list(tmp_path.iterdir())
 
 
 def _bitreverse(x: Node, bits: int) -> Node:
