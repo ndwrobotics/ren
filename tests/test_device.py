@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 from typing import assert_type
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ import pytest
 from ren.allocator import Allocator, HostAllocator
 from ren.backend import Backend
 from ren.backends.c.compiler import CCompiler
+from ren.backends.c import compiler as c_compiler
 from ren.backends.python import PythonBackend
 import ren.backends.cuda
 from ren.buffer import Buffer
@@ -56,6 +58,48 @@ def test_detection_without_cuda_bindings(cc, expected):
     )
     assert result.stdout.strip() == expected
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "cc, builds, tried, command, error",
+    [
+        (
+            r'"C:\Program Files\LLVM\bin\clang.exe" -g',
+            {r"C:\Program Files\LLVM\bin\clang.exe": None, "clang": None},
+            [r"C:\Program Files\LLVM\bin\clang.exe"],
+            (r"C:\Program Files\LLVM\bin\clang.exe", "-g"),
+            None,
+        ),
+        ("", {"clang": None, "gcc": None}, ["clang"], ("clang",), None),
+        ("", {"gcc": None}, ["clang", "gcc"], ("gcc",), None),
+        ("", {"clang": "DLL cannot be loaded", "gcc": None}, ["clang", "gcc"], ("gcc",), None),
+        ("clang", {"clang": "DLL cannot be loaded", "gcc": None}, ["clang"], (), "DLL cannot be loaded"),
+        ("broken", {"clang": None, "gcc": None}, ["broken"], (), "linker failed"),
+    ],
+)
+def test_windows_c_compiler_selection(monkeypatch, tmp_path, cc, builds, tried, command, error):
+    def compile_probe(command, **kwargs):
+        if command[0] not in builds:
+            return subprocess.CompletedProcess(command, 1, stderr=b"linker failed")
+        Path(command[-1]).write_text(command[0], encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, stderr=b"")
+
+    def validate_probe(path):
+        if failure := builds[path.read_text(encoding="utf-8")]:
+            raise OSError(failure)
+
+    probe = Mock(side_effect=compile_probe)
+    monkeypatch.setattr(c_compiler.shutil, "which", lambda executable, *, path: executable)
+    monkeypatch.setattr(c_compiler.subprocess, "run", probe)
+    monkeypatch.setattr(c_compiler, "_validate_windows_probe", validate_probe)
+
+    selected, diagnostic = c_compiler._windows_compiler(cc, str(tmp_path))
+    assert [call.args[0][0] for call in probe.call_args_list] == tried
+    assert selected == command
+    if error is None:
+        assert diagnostic is None
+    else:
+        assert diagnostic is not None and error in diagnostic
 
 
 def test_detection_propagates_missing_dependency(tmp_path):

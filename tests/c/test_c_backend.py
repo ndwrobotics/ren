@@ -1,6 +1,8 @@
 from fractions import Fraction
 from math import prod
+import os
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -74,6 +76,50 @@ def test_compile_one_library_for_two_entry_points_without_disk_cache(tmp_path):
         compiler.compile(source, "second")
     assert cc.call_count == 1
     assert not cache_dir.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
+def test_windows_cached_dll_read_during_rename(tmp_path):
+    assert sys.platform == "win32"
+    source = "REN_KERNEL int entry(void) { return 42; }"
+    with Context(CCACHE=1, CACHE_DIR=str(tmp_path)):
+        compiler = CCompiler()
+        expected = compiler.compile(source, "entry")
+        path = compiler.library_path(source)
+        assert path is not None
+        # O_TEMPORARY holds DELETE access, just like a publisher finishing a rename.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_TEMPORARY), "rb"):
+            # A second compiler must read the disk cache, bypassing the first one's in-memory cache.
+            assert CCompiler().compile(source, "entry") == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL lifetime")
+def test_windows_dll_cleanup_at_exit(tmp_path):
+    code = """
+from pathlib import Path
+from ren.backends.c.compiler import CCompiler
+from ren.device import Device
+
+backend = Device["c"]
+try:
+    backend._library("", b"invalid DLL")
+except OSError:
+    assert not list(Path.cwd().glob("*.dll"))
+else:
+    raise AssertionError("invalid DLL loaded")
+
+source = "REN_KERNEL int entry(void) { return 42; }"
+binary = CCompiler().compile(source, "entry")
+library = backend._library(source, binary)
+assert library is backend._library(source, binary)
+assert Path(library._name).is_file()
+assert library.entry() == 42
+"""
+    env = os.environ | {"TEMP": str(tmp_path), "TMP": str(tmp_path), "CCACHE": "0", "DEV": "c"}
+    result = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert not list(tmp_path.iterdir())
 
 
 def _bitreverse(x: Node, bits: int) -> Node:
