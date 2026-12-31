@@ -78,6 +78,21 @@ def test_compile_one_library_for_two_entry_points_without_disk_cache(tmp_path):
     assert not cache_dir.exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
+def test_windows_cached_dll_read_during_rename(tmp_path):
+    assert sys.platform == "win32"
+    source = "REN_KERNEL int entry(void) { return 42; }"
+    with Context(CCACHE=1, CACHE_DIR=str(tmp_path)):
+        compiler = CCompiler()
+        expected = compiler.compile(source, "entry")
+        path = compiler.library_path(source)
+        assert path is not None
+        # O_TEMPORARY holds DELETE access, just like a publisher finishing a rename.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_TEMPORARY), "rb"):
+            # A second compiler must read the disk cache, bypassing the first one's in-memory cache.
+            assert CCompiler().compile(source, "entry") == expected
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL lifetime")
 def test_windows_dll_cleanup_at_exit(tmp_path):
     code = """

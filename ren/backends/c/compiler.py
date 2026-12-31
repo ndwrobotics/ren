@@ -22,6 +22,22 @@ def _windows_compiler_env() -> dict[str, str]:
     return env
 
 
+def _open_windows_cached_dll(path: str, flags: int) -> int:
+    assert sys.platform == "win32"
+    import _winapi
+    import msvcrt
+
+    # Another worker can see the DLL before the publisher's rename closes its DELETE handle.
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE = 1, 2, 4
+    share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    handle = _winapi.CreateFile(path, _winapi.GENERIC_READ, share, 0, _winapi.OPEN_EXISTING, 0, 0)
+    try:
+        return msvcrt.open_osfhandle(handle, flags)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+
+
 def _validate_windows_probe(path: Path) -> None:
     assert sys.platform == "win32"
     from _ctypes import FreeLibrary
@@ -137,4 +153,7 @@ class CCompiler:
                         pass  # Another process already published this cache entry.
                 else:
                     os.replace(compiled, path)
+        if sys.platform == "win32":
+            with open(path, "rb", opener=_open_windows_cached_dll) as f:
+                return f.read()
         return path.read_bytes()
