@@ -1,7 +1,10 @@
 import ctypes
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
+import sys
 import tempfile
 from typing import Any
 
@@ -29,6 +32,7 @@ class CBackend(Backend):
 
     def __init__(self) -> None:
         self._allocator = HostAllocator()
+        self._dll_cleanup = ExitStack()
 
     @property
     def allocator(self) -> HostAllocator:
@@ -38,12 +42,13 @@ class CBackend(Backend):
         return None
 
     def finalize(self) -> None:
-        return None
+        self._dll_cleanup.close()
 
     @cache
     def runtime(self, body: Node) -> CProgram:
         sink, _, binary = body.src
-        func = getattr(self._library(binary.arg), sink.arg.name)
+        library = self._windows_library(binary.arg) if sys.platform == "win32" else self._library(binary.arg)
+        func = getattr(library, sink.arg.name)
         func.argtypes = kernel_argtypes(body.arg.params)
         func.restype = ctypes.c_int if sink.dtype is dtypes.int32 else None
         return CProgram(func)
@@ -55,3 +60,24 @@ class CBackend(Backend):
             f.write(binary)
             f.flush()
             return ctypes.CDLL(f.name)
+
+    if sys.platform == "win32":
+
+        @cache
+        def _windows_library(self, binary: bytes) -> ctypes.CDLL:
+            from _ctypes import FreeLibrary
+
+            f = tempfile.NamedTemporaryFile(suffix=".dll", delete=False)
+            path = Path(f.name)
+            try:
+                with f:
+                    f.write(binary)
+                library = ctypes.CDLL(str(path))
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+
+            # The device registry finalizes backends at interpreter shutdown.
+            self._dll_cleanup.callback(path.unlink, missing_ok=True)
+            self._dll_cleanup.callback(FreeLibrary, library._handle)
+            return library
